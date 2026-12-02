@@ -86,12 +86,18 @@ function makeRes() {
 const routes = [];
 const toolSpecs = [];
 const writes = [];
+const disposers = [];
 /** 由每个用例设置：模拟 ctx.connection.requestRejection() 的返回（401 / 403 / undefined）。 */
 let rejection = undefined;
 
 const ctx = {
   on() {
     return () => {};
+  },
+  effect(fn) {
+    const dispose = fn();
+    if (typeof dispose === "function") disposers.push(dispose);
+    return dispose;
   },
   tools: {
     register(spec) {

@@ -29,7 +29,10 @@ DSH（DeepSeek Harness）插件：**把 Chrome 的调试能力接成工具，并
 | `chrome_screenshot` | 截图存 PNG（可整页），落盘后可用 `read_image` 查看 |
 | `chrome_cdp` | **任意 CDP 命令**（逃生口）；`browser: true` 发到浏览器级端点 |
 | `chrome_stop` | 关闭这个调试实例（`Browser.close`），不影响你日常的 Chrome |
-| `chrome_config` | 读/改本插件配置（`chromePath` / `userDataDir` / `screenshotDir`），走官方 `settings.update()` 写回 profile 覆盖层，**即时生效** |
+| `chrome_imagine_generate` | 在 Gemini / Grok 的图片生成页批量生图：每个提示词新开一个标签页，图片先落到插件暂存目录 |
+| `chrome_imagine_commit` | 触发 DSH 原生确认卡；用户允许后把暂存图写入**调用会话的工作区** |
+| `chrome_imagine_discard` | 丢弃某个生图任务的暂存图 |
+| `chrome_config` | 读/改本插件配置（`chromePath` / `userDataDir` / `screenshotDir` / `imageOutputSubdir`），走官方 `settings.update()` 写回 profile 覆盖层，**即时生效** |
 
 `chrome_status` / `chrome_tabs` 是只读的，允许并发；其余工具**有意串行**（`isConcurrencySafe=false`）：同一个页面上的导航/求值/截图并发会互相打架。
 
@@ -41,18 +44,22 @@ DSH（DeepSeek Harness）插件：**把 Chrome 的调试能力接成工具，并
 | --- | --- | --- |
 | `chromePath` | 自动探测 | 顺序：本字段 → `CHROME_PATH` 环境变量 → 各标准安装位置（`%ProgramFiles%`、`%ProgramFiles(x86)%`、`%LOCALAPPDATA%` 下的 `Google\Chrome\Application\chrome.exe`） |
 | `port` | `9222` | 调试端口 |
-| `userDataDir` | `<DSH_HOME>/chrome-debug/profile` | 调试专用 profile。`DSH_HOME` 默认 `~/.dsh`。**不要指向你日常的 profile** |
+| `userDataDir` | `<DSH_HOME>/chrome-debug/profile` | 调试专用 profile（**Chrome 缓存、Cookie、登录态目录**）。`DSH_HOME` 默认 `~/.dsh`。**不要指向你日常的 profile** |
 | `screenshotDir` | `<DSH_HOME>/chrome-debug/shots` | 截图落盘目录 |
 | `extraArgs` | `[]` | 追加启动参数，如 `["--remote-allow-origins=*"]`。**插件掌管的开关不能出现在这里**：`--remote-debugging-port` / `--user-data-dir` / `--headless` / `--no-first-run` / `--no-default-browser-check` 会被拒绝（Chrome 对重复开关的取舍按开关而异，见下），`--remote-debugging-address` 被直接禁止（它会把调试端口暴露到局域网） |
 | `headless` | `false` | `true` 则加 `--headless=new` |
 | `startTimeoutMs` | `20000` | 启动后等端点就绪的上限 |
 | `timeoutMs` | `15000` | 单条 CDP 命令超时 |
 | `maxTextChars` | `8000` | 工具返回文本截断上限 |
+| `imageOutputSubdir` | `chrome-images` | 生图输出子目录（相对调用会话的工作区），commit 时写入 `<工作区>/<该目录>/<jobId>/` |
+| `imageGenerateTimeoutMs` | `180000` | 单个提示词等待生成完成的上限 |
+| `imageConcurrency` | `2` | 批量生图并发标签页数（1-4） |
+| `imageGrokCount` | `4` | Grok 每个提示词生成张数（2/4/8/12） |
 
 ### 在 GUI 里改（推荐）
 
-**设置 → 插件 → `dsh-chrome-debug`** 的页面里有一张配置卡片（位于描述与行列表之间），含三个输入框：
-**Chrome 可执行文件路径**、**调试专用 user-data-dir**、**截图落盘目录**，外加「保存」与「清空（改用默认值）」，
+**设置 → 插件 → `dsh-chrome-debug`** 的页面里有一张配置卡片（位于描述与行列表之间），含四个输入框：
+**Chrome 可执行文件路径**、**Chrome 缓存 / 登录态目录（--user-data-dir）**、**截图落盘目录**、**生图输出子目录**，外加「保存」与「清空（改用默认值）」，
 下方回显**当前生效值**（解析后的真实路径与端口）。保存后**立即生效，无需重启**。
 
 留空即走下面的可移植默认值 —— "自动探测 Chrome"和"profile 落在 DSH 数据根下"都是默认行为。
@@ -108,6 +115,26 @@ dsh plugin --profile desktop add <本仓库路径>\dsh-chrome-debug
 4. `chrome_eval expression="document.title"` → 拿到标题
 5. `chrome_screenshot` → 落盘 PNG，再用 `read_image` 看
 6. `chrome_stop` → 关闭调试实例
+
+## 图片生成（Gemini / Grok）
+
+在**已登录**的调试 profile 里批量生图：
+
+1. `chrome_launch` 确保调试 Chrome 在跑；
+2. `chrome_imagine_generate`：传 `site`（`gemini` / `grok`）和 `prompts`（每个提示词新开一个标签页），可传 `count`（Grok 2/4/8/12，默认 4）与 `concurrency`（默认 2）。图片先写到 `<DSH_HOME>/chrome-debug/staging/<jobId>/`，**不写工作区**；
+3. 你在浏览器里确认生成结果（工具会返回每个标签页的 tabId 与暂存路径）；
+4. `chrome_imagine_commit`：DSH 弹出**原生确认卡**，显示张数与目标目录；你点允许（Enter）后才把图片复制到 **调用会话的工作区** `<cwd>/<imageOutputSubdir>/<jobId>/`，拒绝则保留暂存；
+5. 不打算要了就用 `chrome_imagine_discard`。
+
+约定与限制：
+
+- **确认是 DSH 原生审批卡**（`tools/pre-execute` 返回 `ask`），Agent 不能自己批准；审批策略为 `never` 时 commit 会被拒绝（fail closed）。
+- 暂存目录在插件启动时自动清理 **24 小时**前的任务；commit 成功后也会删除暂存。
+- **Gemini**：v1 保存页面内可见分辨率（实测 1376×768，canvas 转 PNG）；「下载完整尺寸」实测是 3.9 MB JPEG，但 CDP 的下载目录重定向在本机 Chrome 158 上不生效，会落到用户 Downloads，因此 v1 不走全尺寸。
+- **Grok**：生成图通常是 `data:image/jpeg;base64,...`，直接解码保存；「自动模式」可能一次生成很多张，默认显式选 ×4。
+- 站点 DOM/文案会变；当前适配器用结构化选择器 + Enter 兜底。未登录、Cloudflare、配额/审核/超时都会逐标签报错，失败时尽量保留页面信息与截图。
+- 多标签并发受站点限流影响；默认并发 2，可降到 1 串行。
+- 需要登录：Google / Grok 的登录态保存在 `userDataDir` 指向的调试 profile 里；过期后在该窗口手动登录一次即可。
 
 ## 已知边界与坑
 
