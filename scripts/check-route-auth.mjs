@@ -3,18 +3,18 @@
  *
  *   node scripts/check-route-auth.mjs
  *
- * 背景：`/chrome-debug/api/config` 由 `ctx.webServer` 提供，而 webServer 载体本身
- * **不拥有认证或 Origin 策略**（见官方文档「Web Server 子系统」）。因此这条路由必须
- * 自己套用 `ctx.connection.requestRejection()` —— 否则任何能访问该端口的页面都能
- * 盲发 POST 改写 chromePath / userDataDir，下一次 chrome_launch 就会用攻击者指定的
- * 可执行文件或浏览器 profile 启动。
+ * 背景（DSH 0.3 起）：`/chrome-debug/api/config` 由 `ctx.webServer` 提供。0.2.2 之后
+ * WebServer 的路由默认准入策略是 `auth: 'required'`，由 Connection 统一做
+ * Host/Origin 白名单与浏览器会话鉴权；插件**不再**自己调 `connection.requestRejection()`
+ * （该方法已从 Connection 移除）。因此这条路由的安全前提变成两条可静态检查的声明：
  *
- * 本脚本用假 ctx 捕获路由并逐条验证：
- *   1. `inject` 里声明了 "connection"；
- *   2. 鉴权不通过时，GET 被拒且**不返回配置内容**；
- *   3. 鉴权不通过时，POST 被拒且**不发生任何写入**（这是最关键的断言）；
- *   4. 鉴权通过时，GET 正常返回配置；
- *   5. 鉴权通过时，POST 正常走 settings.update 写入。
+ *   1. 注册时没有把 `auth` 降级成 `'anonymous'`（省略 = required，也可以显式写出来）；
+ *   2. 插件的 `inject` 不再依赖已删除的 connection 鉴权 API。
+ *
+ * 此外仍用假 ctx 捕获路由并验证 handler 自身的行为：
+ *   - GET /config 返回配置（含生效值）；
+ *   - POST /config 只通过官方 settings.update() 写入；
+ *   - 未知路径 404。
  *
  * 退出码：0 = 全部通过，1 = 有断言失败。
  */
@@ -87,8 +87,6 @@ const routes = [];
 const toolSpecs = [];
 const writes = [];
 const disposers = [];
-/** 由每个用例设置：模拟 ctx.connection.requestRejection() 的返回（401 / 403 / undefined）。 */
-let rejection = undefined;
 
 const ctx = {
   on() {
@@ -117,11 +115,6 @@ const ctx = {
       return { layer: "profile", entryId };
     },
   },
-  connection: {
-    requestRejection() {
-      return rejection;
-    },
-  },
 };
 
 apply(ctx, { screenshotDir: "E:/tmp/shots", userDataDir: "E:/tmp/profile" });
@@ -129,55 +122,31 @@ apply(ctx, { screenshotDir: "E:/tmp/shots", userDataDir: "E:/tmp/profile" });
 const route = routes.find((item) => item.path === "/chrome-debug/api");
 const URL_CONFIG = "/chrome-debug/api/config";
 
-console.log("dsh-chrome-debug 路由鉴权自检\n");
+console.log("dsh-chrome-debug 路由准入自检\n");
 
-// ---------------------------------------------------------------- 1. inject
-console.log("[1] inject 声明");
+// ---------------------------------------------------------------- 1. 准入声明
+console.log("[1] 准入声明");
+assert(Boolean(route), "已注册 /chrome-debug/api 路由");
+assert(route?.kind === "prefix", '路由是 prefix 类型', `实际 ${String(route?.kind)}`);
 assert(
-  Array.isArray(inject) && inject.includes("connection"),
-  'inject 里含 "connection"',
+  route?.auth === "required",
+  "路由声明为 auth: required（受保护，默认策略也一样）",
+  `实际 auth = ${JSON.stringify(route?.auth)}`,
+);
+assert(
+  !Array.isArray(inject) || !inject.includes("connection"),
+  "inject 不再依赖已删除的 connection 鉴权 API",
   `实际 inject = ${JSON.stringify(inject)}`,
 );
-assert(Boolean(route) && typeof route.handler === "function", "已注册 /chrome-debug/api 路由");
 
-if (!route) {
+if (!route || typeof route.handler !== "function") {
   console.error("\n路由未注册，后续断言无法进行。");
   process.exit(1);
 }
 
-// ---------------------------------------------------------------- 2. 未鉴权 GET
-console.log("\n[2] 未鉴权 GET（期望被拒且不泄露配置）");
-rejection = 403;
+// ---------------------------------------------------------------- 2. GET
+console.log("\n[2] GET 配置");
 let res = makeRes();
-await route.handler(makeReq({ method: "GET", url: URL_CONFIG }), res);
-assert(res.statusCode === 403, "返回 403", `实际 ${res.statusCode}`);
-assert(
-  !res.body || !String(res.body).includes("userDataDir"),
-  "响应体不含配置内容",
-  `实际响应体：${String(res.body).slice(0, 120)}`,
-);
-
-// ---------------------------------------------------------------- 3. 未鉴权 POST
-console.log("\n[3] 未鉴权 POST（期望被拒且**不写入**）");
-rejection = 401;
-const writesBefore = writes.length;
-res = makeRes();
-await route.handler(
-  makeReq({
-    method: "POST",
-    url: URL_CONFIG,
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ userDataDir: "E:/attacker/profile", chromePath: "E:/attacker/evil.exe" }),
-  }),
-  res,
-);
-assert(res.statusCode === 401, "返回 401", `实际 ${res.statusCode}`);
-assert(writes.length === writesBefore, "没有发生任何写入", `写入了 ${writes.length - writesBefore} 次`);
-
-// ---------------------------------------------------------------- 4. 鉴权通过 GET
-console.log("\n[4] 鉴权通过 GET（期望 200）");
-rejection = undefined;
-res = makeRes();
 await route.handler(makeReq({ method: "GET", url: URL_CONFIG }), res);
 let parsed = null;
 try {
@@ -193,8 +162,9 @@ assert(
   `实际：${parsed?.result?.effective?.userDataDir}`,
 );
 
-// ---------------------------------------------------------------- 5. 鉴权通过 POST
-console.log("\n[5] 鉴权通过 POST（期望写入 settings）");
+// ---------------------------------------------------------------- 3. POST
+console.log("\n[3] POST 配置（期望走 settings.update）");
+const writesBefore = writes.length;
 res = makeRes();
 await route.handler(
   makeReq({
@@ -212,11 +182,22 @@ assert(
   "写入内容正确",
   JSON.stringify(writes[writes.length - 1]?.patch),
 );
+assert(
+  String(writes[writes.length - 1]?.entryId ?? "").length > 0,
+  "写入时指定了 profile 条目 id",
+  JSON.stringify(writes[writes.length - 1]?.entryId),
+);
+
+// ---------------------------------------------------------------- 4. 未知路径
+console.log("\n[4] 未知路径");
+res = makeRes();
+await route.handler(makeReq({ method: "GET", url: "/chrome-debug/api/nope" }), res);
+assert(res.statusCode === 404, "返回 404", `实际 ${res.statusCode}`);
 
 // ---------------------------------------------------------------- 汇总
 console.log("");
 if (failed > 0) {
-  console.error(`✗ ${failed} 项断言失败 —— 这条路由的鉴权门有问题`);
+  console.error(`✗ ${failed} 项断言失败 —— 这条路由的准入声明或 handler 行为有问题`);
   process.exit(1);
 }
 // 空跑即失败：断言数为 0 时绝不能报「通过」
@@ -224,4 +205,4 @@ if (assertions === 0) {
   console.error("✗ 空跑：一条断言都没执行 —— 判为失败（不是通过）");
   process.exit(1);
 }
-console.log(`✓ 路由鉴权门工作正常：未鉴权请求既拿不到配置，也写不进配置（${assertions} 项断言）`);
+console.log(`✓ 路由准入声明正确（required，且不依赖已删除的 requestRejection）handler 读写正常（${assertions} 项断言）`);

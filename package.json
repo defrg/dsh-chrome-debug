@@ -1,6 +1,6 @@
 {
   "name": "dsh-chrome-debug",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DeepSeek Harness 插件：把 Chrome 调试能力（CDP）接成工具，并能自行启动调试模式的 Chrome（--remote-debugging-port / --user-data-dir）。运行期只用 Node 内置 fetch + WebSocket；仅用 schemastery 生成设置表单。 | DSH plugin: drive Chrome over CDP and launch it in debug mode.",
   "license": "MIT",
   "author": "defrg (https://github.com/defrg)",
@@ -61,12 +61,12 @@
     "@deepseek-ai/schemastery": "^3.18.4"
   },
   "engines": {
-    "dsh": ">=0.2.0-rc.2 <0.3.0-0",
-    "node": "^22.15.0 || >=24.0.0"
+    "dsh": "^0.3.0-rc.1",
+    "node": "^24.22.3 || >=26.13.1"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh": ">=0.2.0-rc.2 <0.3.0-0"
+    "@deepseek-ai/dsh": "^0.3.0-rc.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {

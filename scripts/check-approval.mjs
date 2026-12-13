@@ -45,11 +45,6 @@ const ctx = {
       return {};
     },
   },
-  connection: {
-    requestRejection() {
-      return undefined;
-    },
-  },
   workingDirectory: {
     get() {
       return "E:\\project";
