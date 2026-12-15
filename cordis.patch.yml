@@ -19,6 +19,7 @@
 #   timeoutMs      单条 CDP 命令超时（默认 15000）
 #   screenshotDir  截图落盘目录（留空 = 默认目录）
 #   maxTextChars   工具返回文本截断上限（默认 8000）
+#   imageEnabled   生图开关（默认 false；关闭时不注册 chrome_imagine_* 工具）
 #
 # 本机要固定成某个专用 profile 时，示例：
 #   config:

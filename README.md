@@ -38,6 +38,8 @@ DSH（DeepSeek Harness）插件：**把 Chrome 的调试能力接成工具，并
 
 `chrome_status` / `chrome_tabs` 是只读的，允许并发；其余工具**有意串行**（`isConcurrencySafe=false`）：同一个页面上的导航/求值/截图并发会互相打架。
 
+> **生图三件套默认不注册**：`imageEnabled=false`（默认）时 `chrome_imagine_generate` / `chrome_imagine_commit` / `chrome_imagine_discard` 根本不会注册到工具表 —— Agent（包括 QQ 机器人会话）看不到、也调不了。在「设置 → 插件 → dsh-chrome-debug」勾选开关后才会注册。
+
 ## 配置
 
 **默认值全部是可移植的，不写死任何本机路径**：
@@ -53,6 +55,7 @@ DSH（DeepSeek Harness）插件：**把 Chrome 的调试能力接成工具，并
 | `startTimeoutMs` | `20000` | 启动后等端点就绪的上限 |
 | `timeoutMs` | `15000` | 单条 CDP 命令超时 |
 | `maxTextChars` | `8000` | 工具返回文本截断上限 |
+| `imageEnabled` | `false` | **生图开关**：默认关闭；关闭时 `chrome_imagine_*` 三个工具不注册（Agent 在工具列表里看不到）。打开后才注册；设置卡片上有一个复选框 |
 | `imageOutputSubdir` | `chrome-images` | 生图输出子目录（相对调用会话的工作区），commit 时写入 `<工作区>/<该目录>/<jobId>/` |
 | `imageGenerateTimeoutMs` | `180000` | 单个提示词等待生成完成的上限 |
 | `imageConcurrency` | `2` | 批量生图并发标签页数（1-4） |
@@ -60,8 +63,9 @@ DSH（DeepSeek Harness）插件：**把 Chrome 的调试能力接成工具，并
 
 ### 在 GUI 里改（推荐）
 
-**设置 → 插件 → `dsh-chrome-debug`** 的页面里有一张配置卡片（位于描述与行列表之间），含四个输入框：
-**Chrome 可执行文件路径**、**Chrome 缓存 / 登录态目录（--user-data-dir）**、**截图落盘目录**、**生图输出子目录**，外加「保存」与「清空（改用默认值）」，
+**设置 → 插件 → `dsh-chrome-debug`** 的页面里有一张配置卡片（位于描述与行列表之间），含一个开关和四个输入框：
+**启用 Gemini / Grok 生图**（复选框，默认不勾 = `imageEnabled: false`，关闭时 `chrome_imagine_*` 不注册）；
+还有 **Chrome 可执行文件路径**、**Chrome 缓存 / 登录态目录（--user-data-dir）**、**截图落盘目录**、**生图输出子目录**，外加「保存」与「清空（改用默认值）」，
 下方回显**当前生效值**（解析后的真实路径与端口）。保存后**立即生效，无需重启**。
 
 留空即走下面的可移植默认值 —— "自动探测 Chrome"和"profile 落在 DSH 数据根下"都是默认行为。
@@ -120,6 +124,8 @@ dsh plugin --profile desktop add <本仓库路径>\dsh-chrome-debug
 
 ## 图片生成（Gemini / Grok）
 
+> ⚠️ **默认关闭**。生图三件套 `chrome_imagine_*` 只在 `imageEnabled=true` 时才注册；默认状态下 Agent（包括 QQ 机器人会话）在工具列表里看不到它们，`chrome_imagine_commit` 也会被 `tools/pre-execute` 闸门直接拒绝。需要时去「设置 → 插件 → dsh-chrome-debug」勾选 **启用 Gemini / Grok 生图**，用完再关掉。
+
 在**已登录**的调试 profile 里批量生图：
 
 1. `chrome_launch` 确保调试 Chrome 在跑；
@@ -146,6 +152,7 @@ dsh plugin --profile desktop add <本仓库路径>\dsh-chrome-debug
 - `extraArgs` 里**不能出现插件掌管的开关**：Chrome 对重复开关的取舍按开关而异（实测 Chromium 155：端口取**后者**、`--user-data-dir` 取**前者**），所以靠调换顺序无法保证生效值，插件改为在 spawn 之前直接拒绝（错误码 `INVALID_EXTRA_ARGS`，不会留下半启动进程）。
 - `userDataDir` 默认落在 DSH 数据根下、而不是你日常的 Chrome profile —— 这是刻意的：把主 profile 交给调试端口等于交出所有登录态。
 - `chrome_eval` 能执行任意 JS（包括读该 profile 的 cookie / localStorage）——这是调试能力的本质，所以务必用**独立的调试 profile**。
+- **生图开关（imageEnabled）**：DSH 里所有会话（包括 QQ 机器人插件建的会话）共用同一套工具注册表，单靠审批卡拦不住「调用 generate 本身」。所以生图三件套默认关闭、关闭时**不注册**；需要时在设置卡片勾选开关，用完再关掉。
 - 返回值必须可 JSON 序列化；DOM 节点这类只能拿到 `description`。要更细的能力（`DOM.*`、`Input.*`、`Network.*`、`Emulation.*`）走 `chrome_cdp`。
 - 截图只写 `screenshotDir` 下，文件名由插件生成（`fileName` 参数会被消毒，不允许路径穿越）。
 

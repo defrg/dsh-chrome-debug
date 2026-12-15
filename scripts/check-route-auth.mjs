@@ -188,6 +188,41 @@ assert(
   JSON.stringify(writes[writes.length - 1]?.entryId),
 );
 
+// ---------------------------------------------------------------- 3b. 生图开关
+console.log("\n[3b] POST 生图开关（imageEnabled）");
+const writesBeforeToggle = writes.length;
+res = makeRes();
+await route.handler(
+  makeReq({
+    method: "POST",
+    url: URL_CONFIG,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ imageEnabled: true }),
+  }),
+  res,
+);
+assert(res.statusCode === 200, "imageEnabled=true 返回 200", `实际 ${res.statusCode}`);
+assert(writes.length === writesBeforeToggle + 1, "发生了一次 settings.update", `实际 ${writes.length - writesBeforeToggle} 次`);
+assert(
+  writes[writes.length - 1]?.patch?.imageEnabled === true,
+  "imageEnabled 以布尔值写入",
+  JSON.stringify(writes[writes.length - 1]?.patch),
+);
+
+const writesBeforeBadToggle = writes.length;
+res = makeRes();
+await route.handler(
+  makeReq({
+    method: "POST",
+    url: URL_CONFIG,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ imageEnabled: "yes" }),
+  }),
+  res,
+);
+assert(res.statusCode === 400, "非布尔 imageEnabled 被拒（400）", `实际 ${res.statusCode}`);
+assert(writes.length === writesBeforeBadToggle, "被拒的请求不写配置", `实际写了 ${writes.length - writesBeforeBadToggle} 次`);
+
 // ---------------------------------------------------------------- 4. 未知路径
 console.log("\n[4] 未知路径");
 res = makeRes();

@@ -1,58 +1,24 @@
 /**
- * 审批闸门自检（不启动 DSH、不启动 Chrome）。
+ * 生图开关 + 审批闸门自检（不启动 DSH、不启动 Chrome）。
  *
  *   node scripts/check-approval.mjs
  *
- * 用假 ctx 跑 apply()，拿到 tools/pre-execute 监听，验证：
- *   - 只对 chrome_imagine_commit 返回 ask；
- *   - reason 里带张数与目标目录；
- *   - 任务不存在时 deny；
- *   - 其他工具原样 next()。
+ * 用假 ctx 跑 apply()，验证：
+ *   - 生图开关默认关闭：chrome_imagine_* 根本不注册，commit 被闸门拒；
+ *   - 打开开关才注册三个生图工具；
+ *   - 运行时切换（loader/volatile-update）能动态注册/注销；
+ *   - 只对 chrome_imagine_commit 返回 ask，reason 带张数与目标目录；
+ *   - 任务不存在时 deny；其他工具原样 next()。
  */
 import assert from "node:assert/strict";
 import { mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apply } from "../lib/index.js";
 import { createJobId, manifestPath } from "../lib/imagine.js";
 
-process.env.DSH_HOME = "E:\\project\\.dsh-tmp\\approval-check-home";
+process.env.DSH_HOME = join(tmpdir(), "dsh-chrome-debug-approval-check-" + process.pid);
 const HOME = process.env.DSH_HOME;
-
-const listeners = new Map();
-const disposers = [];
-const ctx = {
-  on(event, handler) {
-    listeners.set(event, handler);
-    return () => {};
-  },
-  effect(fn) {
-    const dispose = fn();
-    if (typeof dispose === "function") disposers.push(dispose);
-    return dispose;
-  },
-  tools: {
-    register() {
-      return () => {};
-    },
-  },
-  webServer: {
-    register() {
-      return () => {};
-    },
-  },
-  settings: {
-    async update() {
-      return {};
-    },
-  },
-  workingDirectory: {
-    get() {
-      return "E:\\project";
-    },
-  },
-};
-
-apply(ctx, {});
 
 let assertions = 0;
 const check = async (fn, label) => {
@@ -66,8 +32,33 @@ const check = async (fn, label) => {
   }
 };
 
-const preExecute = listeners.get("tools/pre-execute");
-assert(typeof preExecute === "function", "apply() 注册了 tools/pre-execute 监听");
+/** 最小假 ctx：记录已注册的工具名（register 返回真正的注销闭包），并保存事件监听。 */
+function makeCtx() {
+  const listeners = new Map();
+  const registered = [];
+  const ctx = {
+    on(event, handler) {
+      listeners.set(event, handler);
+      return () => {};
+    },
+    effect(fn) {
+      return fn();
+    },
+    tools: {
+      register(spec) {
+        registered.push(spec.name);
+        return () => {
+          const index = registered.indexOf(spec.name);
+          if (index >= 0) registered.splice(index, 1);
+        };
+      },
+    },
+    webServer: { register: () => () => {} },
+    settings: { async update() { return {}; } },
+    workingDirectory: { get: () => "E:\\project" },
+  };
+  return { ctx, listeners, registered };
+}
 
 const jobId = createJobId();
 const dir = join(HOME, "chrome-debug", "staging", jobId);
@@ -85,7 +76,55 @@ await writeFile(manifestPath(jobId), JSON.stringify({
   }],
 }, null, 2), "utf8");
 
-console.log("审批闸门自检\n");
+console.log("生图开关 + 审批闸门自检\n");
+
+// ---------------------------------------------------------------- 1. 默认关闭
+const off = makeCtx();
+apply(off.ctx, {});
+await check(async () => {
+  assert.equal(typeof off.listeners.get("tools/pre-execute"), "function", "apply() 注册了 tools/pre-execute 监听");
+  assert(
+    !off.registered.some((name) => name.startsWith("chrome_imagine_")),
+    "开关默认关闭：chrome_imagine_* 不注册",
+  );
+  assert(off.registered.includes("chrome_status"), "其他工具照常注册");
+}, "默认关闭：插件照常加载，但不注册生图工具");
+
+await check(async () => {
+  const decision = await off.listeners.get("tools/pre-execute")(
+    { name: "chrome_imagine_commit", arguments: { jobId }, agent: { session: { header: { cwd: "E:\\project" } } } },
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "deny");
+  assert.match(decision.reason, /未启用/);
+}, "关闭时 chrome_imagine_commit 直接被闸门拒绝");
+
+// ---------------------------------------------------------------- 2. 打开开关
+const on = makeCtx();
+apply(on.ctx, { imageEnabled: true });
+await check(async () => {
+  for (const name of ["chrome_imagine_generate", "chrome_imagine_commit", "chrome_imagine_discard"]) {
+    assert(on.registered.includes(name), `开关打开时注册了 ${name}`);
+  }
+}, "开关打开：三个 chrome_imagine_* 工具注册到位");
+
+const preExecute = on.listeners.get("tools/pre-execute");
+
+// ---------------------------------------------------------------- 3. 运行时切换
+await check(async () => {
+  const flag = { value: false };
+  const dyn = makeCtx();
+  apply(dyn.ctx, { imageEnabled: { get: () => flag.value } });
+  assert(!dyn.registered.includes("chrome_imagine_generate"), "初始关闭时不注册");
+  flag.value = true;
+  dyn.listeners.get("loader/volatile-update")();
+  assert(dyn.registered.includes("chrome_imagine_generate"), "打开后注册");
+  assert(dyn.registered.includes("chrome_imagine_discard"), "三个工具都注册");
+  flag.value = false;
+  dyn.listeners.get("loader/volatile-update")();
+  assert(!dyn.registered.includes("chrome_imagine_generate"), "关掉后注销");
+  assert(dyn.registered.includes("chrome_status"), "其他工具不受影响");
+}, "运行时切换：volatile 更新能动态注册/注销生图工具");
 
 await check(async () => {
   const decision = await preExecute(
